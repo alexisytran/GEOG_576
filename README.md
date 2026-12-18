@@ -67,3 +67,45 @@ The animation shows:
 1. The synthetic network and lagged effective-precipitation pulse;
 2. The observed discharge hydrograph;
 3. Hourly observed precipitation.
+
+Repository contents
+├─ index.html
+├─ index.qmd
+├─ README.md
+├─ data/
+├─ figures/
+├─ index_files/
+└─ outputs/
+   └─ storm_animation.gif
+
+Reproduction
+1. Open the project in RStudio.
+2. Run the R scripts in order.
+3. Render index.qmd in RStudio using Quarto.
+4. Confirm that index.html and outputs/storm_animation.gif are generated.
+5. Upload the rendered outputs to GitHub.
+ArcGIS Pro is required for the DEM-derived synthetic network preparation. RStudio and R are required for data preparation, effective precipitation, routing, plotting, and Quarto rendering.
+
+Limitations
+- One storm and one gage-delineated basin were analyzed.
+- Nine precipitation values were missing.
+- Forty-seven hourly discharge values were missing near the end of the event.
+- DEM NoData produced missing endpoint slopes for some reaches.
+- The runoff coefficient is a simplified event-derived assumption.
+- Physical velocity, flood depth, two-dimensional inundation, and reach-scale discharge were not modeled.
+- The project does not include subbasin rainfall inputs.
+
+Software
+- R
+- RStudio
+- ArcGIS Pro
+- Quarto
+- readr
+- dplyr
+- lubridate
+- ggplot2
+- sf
+- igraph
+- patchwork
+- gifski
+- knitr
