@@ -1,0 +1,250 @@
+---
+title: "Storm Pulse Through a Synthetic Watershed"
+author: "Alexis Tran"
+format:
+  html:
+    toc: true
+    code-fold: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Project overview
+
+This project models the movement of one storm pulse through a synthetic watershed upstream of USGS gage 11461500 in the Russian River watershed, California.
+
+The project distinguishes observed precipitation, observed discharge, calculated effective precipitation, modeled pulse arrival, and assumed effective travel time.
+
+```{r}
+library(readr)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
+library(sf)
+library(knitr)
+
+parse_project_time <- function(x) {
+  parse_date_time(
+    as.character(x),
+    orders = c("ymd HMS z", "ymd HMS", "ymd HM", "ymd"),
+    tz = "UTC"
+  )
+}
+```
+
+```{r}
+event_clean <- read_csv(
+  "data/event_clean.csv",
+  show_col_types = FALSE
+) %>%
+  mutate(time = parse_project_time(time))
+
+event_effective <- read_csv(
+  "data/event_with_effective_precipitation.csv",
+  show_col_types = FALSE
+) %>%
+  mutate(time = parse_project_time(time))
+
+network_gage <- readRDS(
+  "data/russian_network_gage_travel_time.rds"
+)
+
+discharge_raw <- read_csv(
+  "data/USGS-11461500_continuousDischarge.csv",
+  comment = "#",
+  show_col_types = FALSE
+)
+
+gage_coordinates <- discharge_raw %>%
+  filter(!is.na(x), !is.na(y)) %>%
+  summarise(
+    longitude = first(x),
+    latitude = first(y)
+  )
+
+gage_point <- st_as_sf(
+  gage_coordinates,
+  coords = c("longitude", "latitude"),
+  crs = 4326
+) %>%
+  st_transform(st_crs(network_gage))
+```
+
+## Storm selection
+
+The storm was selected using the highest-total-precipitation event rule. The selected event was Event #4.
+
+```{r}
+storm_metrics <- event_effective %>%
+  summarise(
+    storm_start = min(time),
+    storm_end = max(time),
+    total_precip_mm = sum(precip_mm, na.rm = TRUE),
+    total_effective_precip_mm =
+      sum(effective_precipitation_mm, na.rm = TRUE),
+    maximum_precip_mm = max(precip_mm, na.rm = TRUE),
+    maximum_precip_time =
+      time[which.max(precip_mm)]
+  )
+
+storm_metrics
+```
+
+## Data preparation
+
+Precipitation was converted from cumulative gauge readings to precipitation increments. The event uses an hourly time index. Missing precipitation values were retained as `NA` and were not interpolated.
+
+Continuous discharge was recorded in cubic feet per second and aggregated to hourly means. Missing discharge values were retained as `NA`.
+
+```{r}
+event_clean %>%
+  summarise(
+    rows = n(),
+    missing_precipitation = sum(is.na(precip_mm)),
+    missing_discharge = sum(is.na(discharge_m3s)),
+    observed_discharge_hours = sum(discharge_observed)
+  ) %>%
+  kable()
+```
+
+## Basin and network structure
+
+The analysis uses one basin delineated upstream of the discharge gage. The synthetic network was prepared from the existing Fill-derived ArcGIS workflow using the 2578c FAC threshold.
+
+The network uses NAD83 / UTM Zone 10N. Reach lengths were calculated from projected line geometry in R.
+
+```{r}
+network_metrics <- network_gage %>%
+  st_drop_geometry() %>%
+  summarise(
+    reaches = n(),
+    strahler_min = min(strahler_order, na.rm = TRUE),
+    strahler_max = max(strahler_order, na.rm = TRUE),
+    minimum_length_m = min(length_m, na.rm = TRUE),
+    maximum_length_m = max(length_m, na.rm = TRUE),
+    null_upstream_elevation = sum(is.na(elev_up_m)),
+    null_downstream_elevation = sum(is.na(elev_dn_m)),
+    null_slope = sum(is.na(slope_dec))
+  )
+
+network_metrics %>%
+  kable()
+```
+
+## Static synthetic network map
+
+```{r}
+ggplot() +
+  geom_sf(
+    data = network_gage,
+    aes(linewidth = strahler_order),
+    color = "grey45",
+    alpha = 0.7
+  ) +
+  geom_sf(
+    data = gage_point,
+    color = "red",
+    size = 2
+  ) +
+  scale_linewidth_continuous(
+    range = c(0.1, 1.5),
+    name = "Strahler order"
+  ) +
+  labs(
+    title = "Gage-Upstream Synthetic Stream Network",
+    subtitle = "USGS gage 11461500"
+  ) +
+  theme_minimal()
+```
+
+## Effective precipitation
+
+Effective precipitation was calculated using one basin-wide runoff coefficient:
+
+``` text
+effective precipitation = 0.7822 × precipitation
+```
+
+This is a calculated rainfall-excess quantity, not an additional observed precipitation dataset.
+
+```{r}
+effective_precipitation_check <- event_effective %>%
+  summarise(
+    runoff_coefficient = 0.7822,
+    total_precipitation_mm =
+      sum(precip_mm, na.rm = TRUE),
+    total_effective_precipitation_mm =
+      sum(effective_precipitation_mm, na.rm = TRUE),
+    maximum_effective_precipitation_mm =
+      max(effective_precipitation_mm, na.rm = TRUE),
+    maximum_effective_precipitation_time =
+      time[which.max(effective_precipitation_mm)]
+  )
+
+effective_precipitation_check %>%
+  kable()
+```
+
+## Hydrograph and precipitation figures
+
+```{r}
+ggplot(event_clean, aes(time, discharge_m3s)) +
+  geom_line(na.rm = TRUE) +
+  labs(
+    title = "Observed Discharge Hydrograph",
+    x = "Time (UTC)",
+    y = "Discharge (m³/s)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+ggplot(event_effective, aes(time, precip_mm)) +
+  geom_col(na.rm = TRUE, fill = "steelblue") +
+  labs(
+    title = "Observed Hourly Precipitation",
+    x = "Time (UTC)",
+    y = "Precipitation (mm)"
+  ) +
+  theme_minimal()
+```
+
+## Length-based pulse routing
+
+Pulse routing uses:
+
+``` text
+travel time = 0.0008048692 hr/m × reach length
+```
+
+This is an effective travel-time model. It does not represent measured physical velocity or reach-scale discharge.
+
+At junctions, cumulative travel time uses the longest upstream path before adding the current reach travel time. Source time is calculated by subtracting cumulative travel time from display time. Hourly source values use the most recent hourly timestamp at or before the exact source time.
+
+## Animation results
+
+The animation contains three synchronized panels:
+
+1.  Synthetic network and lagged storm pulse;
+2.  Observed discharge hydrograph;
+3.  Observed hourly precipitation.
+
+![Storm pulse animation](outputs/storm_animation.gif)
+
+## Assumptions and limitations
+
+-   One storm and one gage-delineated basin were analyzed.
+-   Effective precipitation was calculated using a basin-wide coefficient of 0.7822.
+-   Physical channel velocity was not measured.
+-   Reach-scale discharge was not modeled.
+-   The discharge record ends before the precipitation event ends.
+-   Missing precipitation and discharge values were not interpolated.
+-   Endpoint DEM NoData values produced missing slope values.
+-   The routing model uses reach length and an effective travel-time coefficient.
+-   The animation shows modeled pulse arrival, not measured water movement.
+
+## Reproducibility
+
+The analysis was conducted in RStudio using R, `readr`, `dplyr`, `lubridate`, `ggplot2`, `sf`, and `knitr`. Spatial network preparation was completed in ArcGIS Pro.
